@@ -29,6 +29,11 @@ export default function App() {
     return () => clearTimeout(t)
   }, [toast])
 
+  // Development only: lets automated browser tests drive the avatar. Not present in production builds.
+  useEffect(() => {
+    if (import.meta.env.DEV) Object.assign(window, { __lisa: { gaze, lip, send, force } })
+  }, [send, force])
+
   return (
     <main data-state={state} data-motion={settings.reduceMotion ? 'reduced' : 'full'} className="studio relative h-dvh w-full overflow-hidden text-ink">
       <Stage state={state} gaze={gaze} lip={lip} />

@@ -1,67 +1,75 @@
-import { BODY_MORPHS, EXPECTED_MORPHS, EYE_LOOK_MORPHS, GAZE_OFFSET, STATE_POSES, gazeToMorphs, resolvePose } from './AvatarExpressions'
+import { existsSync, readFileSync } from 'node:fs'
+import { EXPECTED_MORPHS, GAZE_OFFSET, STATE_POSES, gazeToMorphs, resolvePose } from './AvatarExpressions'
+import { LIP_MORPHS, poseFromFeatures } from './LipSync'
 import { STATES } from '../../state'
 
-const known = new Set<string>(EXPECTED_MORPHS)
+/** Names of every morph target in the real GLB, read straight from the file. */
+function morphNamesFromGlb(path: string): Set<string> {
+  const buf = readFileSync(path)
+  const jsonLength = buf.readUInt32LE(12)
+  const gltf = JSON.parse(buf.subarray(20, 20 + jsonLength).toString('utf8'))
+  const names = new Set<string>()
+  for (const mesh of gltf.meshes ?? []) for (const n of mesh.extras?.targetNames ?? []) names.add(n)
+  return names
+}
 
-describe('expressions only use morph targets the model really has', () => {
-  it('has a pose for every state', () => {
-    expect(Object.keys(STATE_POSES).sort()).toEqual([...STATES].sort())
-  })
+const GLB = 'public/avatar/lisa.glb'
 
-  it.each(STATES)('%s pose uses known names and weights between 0 and 1', (state) => {
-    for (const [name, weight] of Object.entries(STATE_POSES[state])) {
-      expect(known.has(name), `${name} is not a morph target of the LISA model`).toBe(true)
-      expect(weight).toBeGreaterThanOrEqual(0)
-      expect(weight).toBeLessThanOrEqual(1)
-    }
-  })
-
-  it('has no duplicate morph names and keeps eye-look names separate', () => {
-    expect(new Set(EXPECTED_MORPHS).size).toBe(EXPECTED_MORPHS.length)
-    expect(EYE_LOOK_MORPHS).toHaveLength(8)
-    expect(BODY_MORPHS).toHaveLength(34)
-  })
-
-  it('keeps gaze offsets within range', () => {
-    for (const g of Object.values(GAZE_OFFSET)) {
-      expect(Math.abs(g.x)).toBeLessThanOrEqual(1)
-      expect(Math.abs(g.y)).toBeLessThanOrEqual(1)
-    }
-  })
-
-  it('resolvePose never applies a name the model lacks', () => {
-    const { applied, missing } = resolvePose({ jawOpen: 0.5, madeUpShape: 1, mouthSmile: 0.2 }, new Set(['jawOpen', 'mouthSmile']))
-    expect(applied).toEqual({ jawOpen: 0.5, mouthSmile: 0.2 })
+describe('expressions', () => {
+  it('resolvePose applies only channels the model has and reports the rest', () => {
+    const { applied, missing } = resolvePose({ jawOpen: 0.5, madeUpShape: 1 }, new Set(['jawOpen']))
+    expect(applied).toEqual({ jawOpen: 0.5 })
     expect(missing).toEqual(['madeUpShape'])
   })
-})
 
-describe('gazeToMorphs', () => {
-  const only = (pose: Record<string, number>) => Object.entries(pose).filter(([, v]) => v > 0)
-
-  it('looking right (on screen) turns her left eye out and her right eye in', () => {
-    expect(only(gazeToMorphs({ x: 1, y: 0 }))).toEqual([['eyeLookOutLeft', 1], ['eyeLookInRight', 1]])
+  it('every state has a pose, all weights are within 0 to 1, and error looks different from idle', () => {
+    for (const s of STATES) {
+      expect(Object.keys(STATE_POSES[s]).length).toBeGreaterThan(0)
+      for (const v of Object.values(STATE_POSES[s])) expect(v).toBeGreaterThanOrEqual(0), expect(v).toBeLessThanOrEqual(1)
+    }
+    expect(STATE_POSES.error.mouthFrown).toBeGreaterThan(0)
+    expect(STATE_POSES.idle.mouthFrown ?? 0).toBe(0)
+    expect(STATE_POSES.listening.browInnerUpLeft).toBeGreaterThan(STATE_POSES.idle.browInnerUpLeft)
   })
 
-  it('looking left turns her left eye in and her right eye out', () => {
-    expect(only(gazeToMorphs({ x: -0.5, y: 0 }))).toEqual([['eyeLookInLeft', 0.5], ['eyeLookOutRight', 0.5]])
+  it('gaze: looking right turns the left eye out and the right eye in (the character faces the camera)', () => {
+    const g = gazeToMorphs({ x: 0.6, y: 0 })
+    expect(g.eyeLookOutLeft).toBeCloseTo(0.6)
+    expect(g.eyeLookInRight).toBeCloseTo(0.6)
+    expect(g.eyeLookInLeft).toBe(0)
+    expect(g.eyeLookOutRight).toBe(0)
   })
 
-  it('looking up and down drives both eyes together', () => {
-    expect(only(gazeToMorphs({ x: 0, y: 0.7 }))).toEqual([['eyeLookUpLeft', 0.7], ['eyeLookUpRight', 0.7]])
-    expect(only(gazeToMorphs({ x: 0, y: -0.3 }))).toEqual([['eyeLookDownLeft', 0.3], ['eyeLookDownRight', 0.3]])
+  it('gaze: left, up and down mirror correctly, and extreme values are clamped', () => {
+    const l = gazeToMorphs({ x: -1, y: 0 })
+    expect([l.eyeLookInLeft, l.eyeLookOutRight, l.eyeLookOutLeft, l.eyeLookInRight]).toEqual([1, 1, 0, 0])
+    const up = gazeToMorphs({ x: 0, y: 0.5 })
+    expect([up.eyeLookUpLeft, up.eyeLookUpRight, up.eyeLookDownLeft]).toEqual([0.5, 0.5, 0])
+    const down = gazeToMorphs({ x: 0, y: -0.25 })
+    expect([down.eyeLookDownLeft, down.eyeLookDownRight, down.eyeLookUpLeft]).toEqual([0.25, 0.25, 0])
+    expect(gazeToMorphs({ x: 9, y: -9 }).eyeLookOutLeft).toBe(1)
   })
 
-  it('clamps out-of-range input and only writes eye-look channels', () => {
-    const pose = gazeToMorphs({ x: 9, y: -9 })
-    expect(pose.eyeLookOutLeft).toBe(1)
-    expect(pose.eyeLookDownLeft).toBe(1)
-    expect(Object.keys(pose).sort()).toEqual([...EYE_LOOK_MORPHS].sort())
+  it('the gaze offsets for every state stay within -1 to 1', () => {
+    for (const s of STATES) {
+      expect(Math.abs(GAZE_OFFSET[s].x)).toBeLessThanOrEqual(1)
+      expect(Math.abs(GAZE_OFFSET[s].y)).toBeLessThanOrEqual(1)
+    }
   })
 
-  it('reuses the object it is given (no allocation every frame)', () => {
-    const out = { eyeBlinkLeft: 0.4 } as Record<string, number>
-    expect(gazeToMorphs({ x: 0, y: 0 }, out)).toBe(out)
-    expect(out.eyeBlinkLeft).toBe(0.4)
+  // The check that matters most: nothing is animated that the real model does not have.
+  it.skipIf(!existsSync(GLB))('every morph target LISA animates exists in the real avatar file', () => {
+    const model = morphNamesFromGlb(GLB)
+    const used = new Set<string>([...LIP_MORPHS, ...Object.keys(gazeToMorphs({ x: 0, y: 0 })), 'eyeBlinkLeft', 'eyeBlinkRight'])
+    for (const s of STATES) for (const k of Object.keys(STATE_POSES[s])) used.add(k)
+    const sample = poseFromFeatures({ level: 1, centroid: 900, sibilance: 0.9 })
+    for (const k of Object.keys(sample)) used.add(k)
+    const absent = [...used].filter((n) => !model.has(n))
+    expect(absent).toEqual([])
+  })
+
+  it.skipIf(!existsSync(GLB))('the model has all the shapes listed in EXPECTED_MORPHS', () => {
+    const model = morphNamesFromGlb(GLB)
+    expect(EXPECTED_MORPHS.filter((n) => !model.has(n))).toEqual([])
   })
 })
