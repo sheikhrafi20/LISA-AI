@@ -148,11 +148,11 @@ class RobotOverlay(QWidget):
         eye_color = QColor("#e7f5ff")
         painter.setBrush(eye_color)
         if self._blink > 0:
-            painter.drawRoundedRect(QPointF(72, eye_y + bob * 0.1), 17, 3, 2, 2)
-            painter.drawRoundedRect(QPointF(132, eye_y + bob * 0.1), 17, 3, 2, 2)
+            painter.drawRoundedRect(72, int(eye_y + bob * 0.1), 17, 3, 2, 2)
+            painter.drawRoundedRect(132, int(eye_y + bob * 0.1), 17, 3, 2, 2)
         else:
-            painter.drawRoundedRect(QPointF(72 + gaze_x, eye_y + gaze_y), 17, 19, 7, 7)
-            painter.drawRoundedRect(QPointF(132 + gaze_x, eye_y + gaze_y), 17, 19, 7, 7)
+            painter.drawRoundedRect(int(72 + gaze_x), int(eye_y + gaze_y), 17, 19, 7, 7)
+            painter.drawRoundedRect(int(132 + gaze_x), int(eye_y + gaze_y), 17, 19, 7, 7)
 
         # Cheeks
         painter.setBrush(QColor("#bd6882"))
